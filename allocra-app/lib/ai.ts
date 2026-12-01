@@ -271,7 +271,9 @@ const DOC_TASK = `Summarize this one document for an LP's investment team and ex
 - metrics, fund level: net_irr, gross_irr, tvpi (net), dpi, rvpi, nav ($M), called_pct, invested_pct, fund_size ($M), distributions ($M paid by the fund in the period).
 - metrics, this LP's own account (capital account statements, notices): commitment, paid_in (contributions to date), unfunded, lp_distributions (to date), lp_nav (ending capital balance). All in $M.
 - cash_flows: every capital call or distribution to this LP with its amount and due/payment date.
-- Only figures the document states. Never compute, estimate or reconcile numbers.`;
+- Only figures the document states. Never compute, estimate or reconcile numbers.
+- Keep it compact: at most one value per metric per as-of date (the most authoritative one), at most 25 metrics in total, at most 2 citations per key point, and quotes under 25 words.`;
+const BRIEF = "Your last answer was too long. Be brief: a 2-sentence summary, at most 4 key points with 1 citation each, and only the 10 most important metrics.";
 
 export async function analyzeDoc(doc: Doc, fund: Fund): Promise<{ ai: DocAI; usage: { input_tokens: number | null; output_tokens: number | null } }> {
   if (!HAS_AI_KEY) {
@@ -280,11 +282,16 @@ export async function analyzeDoc(doc: Doc, fund: Fund): Promise<{ ai: DocAI; usa
     throw new Error(NO_KEY);
   }
   const text = doc.chars > MAX_CHARS ? { ...doc, pages: doc.pages.slice(0, Math.floor(doc.pages.length * MAX_CHARS / doc.chars)) } : doc;
-  const { data, usage } = await callJSON<DocAI>(DOC_MODEL, SYSTEM, [
-    { type: "text", text: `Fund: ${fund.name}${fund.manager ? ` (manager: ${fund.manager})` : ""}\n\n${render(text)}` },
-    { type: "text", text: DOC_TASK },
-  ], DOC_SCHEMA, 6000);
-  return { ai: verifyDocAI(data, doc), usage };
+  const docText: Anthropic.TextBlockParam = { type: "text", text: `Fund: ${fund.name}${fund.manager ? ` (manager: ${fund.manager})` : ""}\n\n${render(text)}`, cache_control: { type: "ephemeral" } };
+  let out: { data: DocAI; usage: { input_tokens: number | null; output_tokens: number | null } };
+  try {
+    out = await callJSON<DocAI>(DOC_MODEL, SYSTEM, [docText, { type: "text", text: DOC_TASK }], DOC_SCHEMA, 12000);
+  } catch (e) {
+    // Dense documents with many figures can overflow the answer; retry once with a stricter brevity instruction.
+    if (!/ran too long|incomplete/i.test((e as Error).message)) throw e;
+    out = await callJSON<DocAI>(DOC_MODEL, SYSTEM, [docText, { type: "text", text: DOC_TASK + "\n" + BRIEF }], DOC_SCHEMA, 12000);
+  }
+  return { ai: verifyDocAI(out.data, doc), usage: out.usage };
 }
 
 function verifyDocAI(ai: DocAI, doc: Doc): DocAI {
