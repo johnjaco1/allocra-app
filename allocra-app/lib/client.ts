@@ -4,7 +4,9 @@ import { METRIC_UNIT, type DocMeta, type MetricName, type Run } from "./types";
 export async function api<T = Record<string, unknown>>(url: string, init?: RequestInit): Promise<T> {
   const r = await fetch(url, { ...init, headers: { "Content-Type": "application/json", ...(init?.headers || {}) } });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || "Something went wrong.");
+  if (!r.ok) throw new Error(j.error || (r.status === 504 || r.status === 408
+    ? "This took too long to finish. Try again with fewer documents, for example the 3 most recent."
+    : "Something went wrong."));
   return j as T;
 }
 
