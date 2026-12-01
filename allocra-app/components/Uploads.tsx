@@ -30,6 +30,8 @@ export default function Uploads({ children }: { children: React.ReactNode }) {
   const input = useRef<HTMLInputElement>(null);
   const target = useRef<string | undefined>(undefined);
   const queue = useRef(Promise.resolve());
+  // Filing runs one file at a time, so a batch for a brand-new fund creates that fund once instead of once per file.
+  const filing = useRef<Promise<unknown>>(Promise.resolve());
   const fundHere = path.startsWith("/funds/") ? path.split("/")[2] : undefined;
 
   const upd = (key: string, p: Partial<Item>) => setItems((xs) => xs.map((x) => (x.key === key ? { ...x, ...p } : x)));
@@ -45,7 +47,9 @@ export default function Uploads({ children }: { children: React.ReactNode }) {
         doc = r.doc;
         upd(key, { state: "summarizing" });
       } else {
-        const r = await api<{ doc: DocMeta; fund: Item["fund"]; created: boolean }>("/api/inbox", { method: "POST", body: JSON.stringify({ name: file.name, pages }) });
+        const run = filing.current.then(() => api<{ doc: DocMeta; fund: Item["fund"]; created: boolean }>("/api/inbox", { method: "POST", body: JSON.stringify({ name: file.name, pages }) }));
+        filing.current = run.catch(() => undefined);
+        const r = await run;
         doc = r.doc;
         upd(key, { state: "summarizing", fund: r.fund, created: r.created });
       }
