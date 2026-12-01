@@ -198,7 +198,17 @@ export async function runAnalysis(kind: RunKind, fund: Fund, docs: Doc[], newest
   // Big document sets go to the faster model with a tighter output budget, so the run finishes inside the hosting time limit.
   const big = usedDocs.reduce((a, d) => a + d.chars, 0) > BIG_RUN_CHARS;
   const model = kind === "memo" && !big ? MEMO_MODEL : CHANGES_MODEL;
-  const { data, usage } = await callJSON<RunResult>(model, SYSTEM, content, SCHEMA, big ? 10000 : 14000);
+  const compact = "\n- Keep it compact: at most 2 citations per section or finding, and quotes under 25 words.";
+  const withNote = (extra: string): Anthropic.TextBlockParam[] => [...content.slice(0, -1), { ...content[content.length - 1], text: content[content.length - 1].text + compact + extra }];
+  let out: { data: RunResult; usage: { input_tokens: number | null; output_tokens: number | null } };
+  try {
+    out = await callJSON<RunResult>(model, SYSTEM, withNote(""), SCHEMA, 20000);
+  } catch (e) {
+    // Long document sets can overflow the answer; retry once, shorter, instead of failing.
+    if (!/ran too long|incomplete/i.test((e as Error).message)) throw e;
+    out = await callJSON<RunResult>(model, SYSTEM, withNote("\n- Your last answer was too long. Use 1 citation per section or finding, 2-sentence section bodies, and the minimum number of findings and questions."), SCHEMA, 20000);
+  }
+  const { data, usage } = out;
   if (dropped.length) data.missing = [...(data.missing || []), `Not read (too long for one run): ${dropped.join(", ")}`];
   return { result: verifyCitations(data, usedDocs), model, ...usage, doc_names: usedDocs.map((d) => d.name) };
 }
