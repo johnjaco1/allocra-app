@@ -9,6 +9,11 @@ export const NO_KEY = "AI is off: add your ANTHROPIC_API_KEY (see README) and re
 
 // ~300K tokens of documents per run. Older non-DDQ documents are dropped first if over.
 const MAX_CHARS = 1_200_000;
+// Above this much text (~60K tokens, roughly 150+ pages), a run switches to the faster model.
+const BIG_RUN_CHARS = 250_000;
+// Hosting stops a request at 300s; stop the AI call a little earlier so the user gets a clear message instead of a stall.
+const AI_TIMEOUT_MS = 270_000;
+export const TOO_SLOW = "This set of documents took too long to analyze in one run. Try again with fewer documents, for example the 3 most recent.";
 
 const CITATIONS = {
   type: "array",
@@ -190,20 +195,29 @@ export async function runAnalysis(kind: RunKind, fund: Fund, docs: Doc[], newest
     ];
   }
 
-  const model = kind === "memo" ? MEMO_MODEL : CHANGES_MODEL;
-  const { data, usage } = await callJSON<RunResult>(model, SYSTEM, content, SCHEMA, 16000);
+  // Big document sets go to the faster model with a tighter output budget, so the run finishes inside the hosting time limit.
+  const big = usedDocs.reduce((a, d) => a + d.chars, 0) > BIG_RUN_CHARS;
+  const model = kind === "memo" && !big ? MEMO_MODEL : CHANGES_MODEL;
+  const { data, usage } = await callJSON<RunResult>(model, SYSTEM, content, SCHEMA, big ? 10000 : 14000);
   if (dropped.length) data.missing = [...(data.missing || []), `Not read (too long for one run): ${dropped.join(", ")}`];
   return { result: verifyCitations(data, usedDocs), model, ...usage, doc_names: usedDocs.map((d) => d.name) };
 }
 
 export async function callJSON<T>(model: string, system: string, content: (Anthropic.TextBlockParam | Anthropic.ImageBlockParam)[], schema: object, max_tokens: number) {
-  const client = new Anthropic();
-  const stream = client.messages.stream({
-    model, max_tokens, system,
-    messages: [{ role: "user", content }],
-    output_config: { format: { type: "json_schema", schema: schema as Record<string, unknown> } },
-  });
-  const msg = await stream.finalMessage();
+  const client = new Anthropic({ maxRetries: 0, timeout: AI_TIMEOUT_MS });
+  let msg: Anthropic.Message;
+  try {
+    const stream = client.messages.stream({
+      model, max_tokens, system,
+      messages: [{ role: "user", content }],
+      output_config: { format: { type: "json_schema", schema: schema as Record<string, unknown> } },
+    }, { timeout: AI_TIMEOUT_MS, signal: AbortSignal.timeout(AI_TIMEOUT_MS) });
+    msg = await stream.finalMessage();
+  } catch (e) {
+    const name = (e as Error)?.name || "", text = String((e as Error)?.message || "");
+    if (/abort|timeout/i.test(name) || /abort|timed? ?out/i.test(text)) throw new Error(TOO_SLOW);
+    throw e;
+  }
   if (msg.stop_reason === "refusal") throw new Error("Claude declined to analyze these documents.");
   if (msg.stop_reason === "max_tokens") throw new Error("The analysis ran too long. Try again with fewer documents.");
   const text = msg.content.map((b) => (b.type === "text" ? b.text : "")).join("");
