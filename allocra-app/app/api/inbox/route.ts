@@ -19,6 +19,10 @@ export const POST = handle(async (s, req) => {
     funds.find((x) => x.name.toLowerCase() === f.fund_name.toLowerCase()) || null;
   let created = false;
   if (!fund) {
+    // Another upload may have just created this fund: check again by name before creating it.
+    fund = (await s.listFunds()).find((x) => x.name.toLowerCase() === f.fund_name.toLowerCase()) || null;
+  }
+  if (!fund) {
     const nf = await s.createFund({ name: f.fund_name, manager: f.manager || null, asset_class: f.asset_class });
     fund = { ...nf, doc_count: 0, last_run: null, latest: {}, latest_as_of: null, to_review: 0 };
     created = true;
